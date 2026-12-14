@@ -25,4 +25,5 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive CODEX_NETWORK=cn
           bash install.sh
+          bash -ic '. ./test-activate.sh'
           bash -ic 'command codex --version && codex-auth --version && codexresume --version'

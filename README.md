@@ -5,14 +5,14 @@
 在 Bash 或 Zsh 下用日常账号执行。首次安装和以后更新都用这一行。建议先阅读 [install.sh](install.sh)，命令会下载并执行 main 分支当前的脚本。
 
 ```sh
-( command -v curl >/dev/null || (admin=sudo; [ "$(id -u)" != 0 ] || admin=; $admin apt-get update && $admin apt-get install -y curl ca-certificates) ) && ( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | bash )
+( command -v curl >/dev/null || (admin=sudo; [ "$(id -u)" != 0 ] || admin=; $admin apt-get update && $admin apt-get install -y curl ca-certificates) ) && ( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | bash ) && . "$HOME/.local/share/codex-setup/activate.sh"
 ```
 
 **默认开启 YOLO**。交互终端里的 `codex` 会跳过审批和沙箱，能直接执行当前用户有权执行的命令，包括修改、删除文件。仅在可信且隔离的环境下使用。停止本地 app-server daemon 可能中断正在使用它的客户端。
 
 - 临时使用常规模式可运行 `command codex`。别名只影响交互式 shell，其他程序直接启动的 Codex 不继承别名。
-- 想关闭 YOLO 或从一开始就不开启，把命令末尾的 `| bash` 换成 `| CODEX_YOLO=0 bash`。会取消含有上述绕过参数的 codex 别名。下次不带变量重跑会恢复默认。
-- 安装成功后新开终端以加载环境和补全。首次登录可运行 `codex-auth login`。脚本不登录、不切换账号，也不发起模型请求。
+- 想关闭 YOLO 或从一开始就不开启，把命令中的 `| bash` 换成 `| CODEX_YOLO=0 bash`。会取消含有上述绕过参数的 codex 别名。下次不带变量重跑会恢复默认。
+- 安装成功后，最后的 `&& .` 在当前终端切换到刚安装工具的 Node.js LTS，刷新命令缓存，加载别名和补全，并核对实际执行的 `codex --version`。保留这一段即可立即生效，无需重新打开终端。已运行的 Codex 进程需退出后重新启动。首次登录可运行 `codex-auth login`。脚本不登录、不切换账号，也不发起模型请求。
 
 ## 自动选源与 Docker
 
@@ -32,7 +32,7 @@ GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式�
 脚本自身的下载沿用当前 curl 环境，apt 沿用系统配置。已装 curl 的大陆容器如果地区判断有误，可用下面的命令指定镜像优先。容器以 root 运行时配置写到 /root，挂载的宿主机目录也可能被 YOLO 命令修改。
 
 ```sh
-( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_NETWORK=cn bash )
+( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_NETWORK=cn bash ) && . "$HOME/.local/share/codex-setup/activate.sh"
 ```
 
 ## 每次执行会做什么
@@ -47,7 +47,7 @@ GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式�
 ## 适用范围与排查
 
 - 支持 x86_64 和 ARM64，推荐近期 Ubuntu、Debian 或 macOS。其他 glibc Linux 需预装 Bash、curl、CA 证书、tar、gzip、xz 和 sha256sum。需要能访问 GitHub、Node.js 和 npm。仅在缺少系统依赖时需要管理员权限。
-- 如果原来有自定义 alias、Node 管理器或 PATH，新开终端后用 `type -a codex codex-auth codexresume` 检查实际命令。已有启动文件中的旧配置不会被删除。
+- 如果原来有自定义 alias、Node 管理器或 PATH，可用 `type -a codex codex-auth codexresume` 检查实际命令。已有启动文件中的旧配置不会被删除。
 - 在仓库目录运行 `bash test.sh` 可用临时 HOME 测试首次安装、重复执行和关闭 YOLO。测试会联网，Linux 上仍可能安装系统依赖。GitHub Actions 在 Ubuntu 和 macOS 上运行同样的测试。
 
 ### GitHub 连接异常
@@ -59,5 +59,5 @@ GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式�
 如果 GitHub Releases 直连经常超时，已有代理的机器可只让 GitHub 走代理，Node.js 和 npm 仍自动选源。codexresume-bin 只下载预编译包和校验文件，不需要 Cargo。每个文件单次传输上限 60 秒，重试和换线路会另计时间。
 
 ```sh
-( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_GITHUB=proxy bash )
+( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_GITHUB=proxy bash ) && . "$HOME/.local/share/codex-setup/activate.sh"
 ```

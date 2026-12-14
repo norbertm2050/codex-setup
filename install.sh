@@ -287,6 +287,36 @@ INIT
     fi
 } > "$state/init.sh.tmp"
 mv "$state/init.sh.tmp" "$state/init.sh"
+# Only the explicit post-install step switches an already running shell.
+# Keep startup hooks compatible with project-specific Node selections.
+{
+    printf 'export NVM_DIR=%q\n' "$NVM_DIR"
+    printf '. "$NVM_DIR/nvm.sh" --no-use || return 1\n'
+    printf 'nvm use --silent %q || return 1\n' "$lts"
+    cat <<'ACTIVATE'
+. "$HOME/.local/share/codex-setup/init.sh" || return 1
+if [ -r "$HOME/.local/share/codexresume/shell-init.sh" ]; then
+    . "$HOME/.local/share/codexresume/shell-init.sh" || return 1
+fi
+hash -r
+if [ "$(command -v node)" != "$NVM_BIN/node" ] ||
+   [ "$(command codex --version)" != "$("$NVM_BIN/codex" --version)" ]; then
+    export PATH="$NVM_BIN:$PATH"
+    hash -r
+fi
+ACTIVATE
+    printf 'if [ "$(codex --version)" != %q ]; then\n' "$("$NVM_BIN/codex" --version)"
+    cat <<'ACTIVATE'
+    echo '当前终端的 Codex 版本不匹配，请检查以下命令来源。' >&2
+    type -a codex >&2
+    return 1
+fi
+printf '当前终端已生效：%s，Node.js %s\n' "$(codex --version)" "$(node -v)"
+ACTIVATE
+} > "$state/activate.sh.tmp"
+bash -n "$state/activate.sh.tmp"
+if command -v zsh >/dev/null; then zsh -fn "$state/activate.sh.tmp"; fi
+mv "$state/activate.sh.tmp" "$state/activate.sh"
 hook='[ -r "$HOME/.local/share/codex-setup/init.sh" ] && . "$HOME/.local/share/codex-setup/init.sh"'
 add_hook() {
     if ! grep -Fqx "$hook" "$1" 2>/dev/null; then
@@ -312,4 +342,4 @@ fi
 if (( resume_failed )); then
     die "Codex 和 codex-auth 已完成配置，codexresume 未通过检查。请在网络恢复后重跑。"
 fi
-echo '检查通过。请新开终端，或执行 . "$HOME/.local/share/codex-setup/init.sh"'
+echo '安装检查通过。单独运行安装脚本时，可执行 . "$HOME/.local/share/codex-setup/activate.sh"'

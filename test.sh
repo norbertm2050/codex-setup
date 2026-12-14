@@ -25,6 +25,7 @@ for shell in bash zsh; do
         codexresume --version
         command codex features list | grep "^daemon_auto_start.*false"
     '
+    "$shell" -ic '. ./test-activate.sh'
 done
 CODEX_YOLO=0 bash install.sh
 bash -ic '! alias codex 2>/dev/null'
