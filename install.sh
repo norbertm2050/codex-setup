@@ -62,6 +62,12 @@ choose_routes() {
         package_routes="$package_routes proxy"
         github_routes="$github_routes proxy"
     fi
+    case ${CODEX_GITHUB:-auto} in
+        auto) ;;
+        proxy) [[ -n $proxy ]] || die "CODEX_GITHUB=proxy 需要先导出代理环境变量"
+               github_routes=proxy ;;
+        *) die "CODEX_GITHUB 支持 auto / proxy" ;;
+    esac
     if [[ -n $proxy ]]; then
         github_routes="$github_routes retry"
         case ${all_proxy:-$ALL_PROXY} in

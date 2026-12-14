@@ -55,3 +55,9 @@ GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式�
 版本查询先访问 GitHub API，失败时只读取 Releases 跳转地址。GitHub 文件和版本查询在代理失败后会重试一次，若 all_proxy 是 SOCKS5，还会用 socks5h 让代理解析域名。日志中对应 retry 和 socks。不会关闭 TLS 校验。
 
 如果 codexresume 仍无法下载，脚本会继续配置守护进程和终端别名，最后以非零状态退出并标明未完成项。网络恢复后重跑同一条命令即可。
+
+如果 GitHub Releases 直连经常超时，已有代理的机器可只让 GitHub 走代理，Node.js 和 npm 仍自动选源。codexresume-bin 只下载预编译包和校验文件，不需要 Cargo。每个文件单次传输上限 60 秒，重试和换线路会另计时间。
+
+```sh
+( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_GITHUB=proxy bash )
+```

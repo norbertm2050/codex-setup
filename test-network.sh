@@ -53,3 +53,5 @@ export https_proxy=http://test.invalid:8080 all_proxy=socks5://test.invalid:1080
 CODEX_NETWORK=cn choose_routes
 socks_only() { [[ $https_proxy == socks5h://test.invalid:1080 ]]; }
 try_routes "$github_routes" github socks_only
+CODEX_GITHUB=proxy CODEX_NETWORK=cn choose_routes
+[[ $package_routes == 'mirror direct proxy' && $github_routes == 'proxy retry socks' ]]
