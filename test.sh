@@ -28,4 +28,4 @@ for shell in bash zsh; do
     "$shell" -ic '. ./test-activate.sh'
 done
 CODEX_YOLO=0 bash install.sh
-bash -ic '! alias codex 2>/dev/null'
+bash -ic '! alias codex 2>/dev/null && ! alias claude 2>/dev/null && ! alias agy 2>/dev/null'

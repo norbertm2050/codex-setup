@@ -19,3 +19,12 @@ if [ -n "${ZSH_VERSION:-}" ]; then
 else
     complete -p codexresume
 fi
+alias agy | grep -F -- --dangerously-skip-permissions
+alias claude | grep -F -- --dangerously-skip-permissions
+if [[ -f /.dockerenv ]]; then
+    alias claude | grep -F IS_SANDBOX=1
+fi
+agy --version
+agy-auth --version
+claude --version
+[[ -z ${IS_SANDBOX:-} ]]

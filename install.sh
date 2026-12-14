@@ -201,6 +201,7 @@ npm_package() {
     version=$(npm view "$pkg@latest" version --prefer-online --fetch-timeout=15000) || return 1
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     installed=$("$path" --version 2>/dev/null) || installed=
+    installed=${installed%% (Claude Code)}
     installed=${installed##* }
     if [[ $installed == "$version" ]]; then
         echo "$pkg $version 已安装"
@@ -219,7 +220,8 @@ npm_package() {
     wait "$timer" 2>/dev/null || :
     (( result == 0 )) || return 1
     # npm may exit successfully even when a platform-specific binary failed.
-    [[ $("$path" --version 2>/dev/null) == *" $version" ]]
+    installed=$("$path" --version 2>/dev/null) || return 1
+    [[ $installed == *" $version" || $installed == "$version (Claude Code)" ]]
 }
 ensure_npm() {
     try_routes "$package_routes" "$1" npm_package "$1" "$2"
@@ -230,6 +232,57 @@ ensure_npm() {
 log "检查 npm 工具"
 ensure_npm @openai/codex codex
 ensure_npm @loongphy/codex-auth codex-auth
+
+ensure_npm @fikrilal/agy-auth agy-auth
+ensure_npm @anthropic-ai/claude-code claude
+
+# Same platform manifest and SHA-512 as Google's Antigravity CLI installer.
+# Stage the binary separately so an interrupted update preserves the old one.
+install_agy() {
+    local os arch base version url checksum current stage
+    case $(uname -s) in Darwin) os=darwin ;; Linux) os=linux ;; esac
+    case $(uname -m) in x86_64) arch=amd64 ;; *) arch=arm64 ;; esac
+    base=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app
+    curl -fsSL "$base/manifests/${os}_$arch.json" -o "$work/agy.json" || return 1
+    version=$(node -p 'require(process.argv[1]).version' "$work/agy.json") || return 1
+    url=$(node -p 'require(process.argv[1]).url' "$work/agy.json") || return 1
+    checksum=$(node -p 'require(process.argv[1]).sha512' "$work/agy.json") || return 1
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $checksum =~ ^[0-9a-f]{128}$ &&
+       $url == https://storage.googleapis.com/antigravity-public/* ]] || return 1
+    current=$("$HOME/.local/bin/agy" --version 2>/dev/null) || current=
+    if [[ $current == "$version" ]]; then
+        echo "agy $version 已安装"
+        return 0
+    fi
+    echo "下载 agy $version"
+    curl -fLS --progress-bar "$url" -o "$work/agy.payload" || return 1
+    if command -v sha512sum >/dev/null; then
+        printf '%s  %s\n' "$checksum" "$work/agy.payload" | sha512sum -c - || return 1
+    else
+        printf '%s  %s\n' "$checksum" "$work/agy.payload" | shasum -a 512 -c - || return 1
+    fi
+    case $url in
+        *.tar.gz) tar -xOzf "$work/agy.payload" antigravity > "$work/agy" || return 1 ;;
+        *) mv "$work/agy.payload" "$work/agy" || return 1 ;;
+    esac
+    chmod 755 "$work/agy" || return 1
+    [[ $("$work/agy" --version) == "$version" ]] || return 1
+    mkdir -p "$HOME/.local/bin" || return 1
+    stage=$(mktemp "$HOME/.local/bin/.agy.XXXXXXXX") || return 1
+    if ! install -m 755 "$work/agy" "$stage" || ! mv -f "$stage" "$HOME/.local/bin/agy"; then
+        rm -f "$stage"
+        return 1
+    fi
+}
+google_routes=$github_routes
+if [[ ${CODEX_GITHUB:-auto} == proxy && ${CODEX_NETWORK:-auto} != proxy ]]; then
+    google_routes="direct $google_routes"
+fi
+try_routes "$google_routes" "Google Antigravity CLI" install_agy
+"$HOME/.local/bin/agy" --version
+for cli in "$HOME/.local/bin/agy" "$NVM_BIN/claude"; do
+    "$cli" --help 2>&1 | grep -F -- --dangerously-skip-permissions >/dev/null || die "$cli 缺少 YOLO 参数"
+done
 
 log "检查 codexresume"
 state=$HOME/.local/share/codex-setup
@@ -282,8 +335,19 @@ esac
 INIT
     if [[ ${CODEX_YOLO:-1} == 1 ]]; then
         echo "alias codex='codex $flag'"
+        cat <<'YOLO'
+alias agy='agy --dangerously-skip-permissions'
+if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -n "${KUBERNETES_SERVICE_HOST:-}${container:-}" ]; then
+    alias claude='IS_SANDBOX=1 claude --dangerously-skip-permissions'
+else
+    alias claude='claude --dangerously-skip-permissions'
+fi
+YOLO
     else
         echo 'case "$(alias codex 2>/dev/null)" in *--dangerously-bypass-approvals-and-sandbox*) unalias codex ;; esac'
+        for cli in agy claude; do
+            echo "case \"\$(alias $cli 2>/dev/null)\" in *--dangerously-skip-permissions*) unalias $cli ;; esac"
+        done
     fi
 } > "$state/init.sh.tmp"
 mv "$state/init.sh.tmp" "$state/init.sh"
@@ -299,6 +363,10 @@ if [ -r "$HOME/.local/share/codexresume/shell-init.sh" ]; then
     . "$HOME/.local/share/codexresume/shell-init.sh" || return 1
 fi
 hash -r
+if [ "$(command -v claude)" != "$NVM_BIN/claude" ] && [ "$(command claude --version)" != "$("$NVM_BIN/claude" --version)" ]; then
+    export PATH="$NVM_BIN:$PATH"
+    hash -r
+fi
 if [ "$(command -v node)" != "$NVM_BIN/node" ] ||
    [ "$(command codex --version)" != "$("$NVM_BIN/codex" --version)" ]; then
     export PATH="$NVM_BIN:$PATH"
@@ -311,6 +379,13 @@ ACTIVATE
     type -a codex >&2
     return 1
 fi
+[ "$(agy --version)" = "$("$HOME/.local/bin/agy" --version)" ] &&
+    [ "$(agy-auth --version)" = "$("$NVM_BIN/agy-auth" --version)" ] &&
+    [ "$(claude --version)" = "$("$NVM_BIN/claude" --version)" ] || {
+        echo '工具版本不匹配，请检查以下命令来源。' >&2
+        type -a agy agy-auth claude >&2
+        return 1
+    }
 printf '当前终端已生效：%s，Node.js %s\n' "$(codex --version)" "$(node -v)"
 ACTIVATE
 } > "$state/activate.sh.tmp"
@@ -337,7 +412,7 @@ fi
 bash -n "$state/init.sh"
 if command -v zsh >/dev/null; then zsh -fn "$state/init.sh"; fi
 if [[ ${CODEX_YOLO:-1} == 1 ]]; then
-    echo "注意：交互式 codex 将跳过审批和沙箱。可用 command codex 临时绕过别名。"
+    echo "注意：交互式 codex、agy、claude 已开启 YOLO。可在命令前加 command 临时绕过别名。"
 fi
 if (( resume_failed )); then
     die "Codex 和 codex-auth 已完成配置，codexresume 未通过检查。请在网络恢复后重跑。"
