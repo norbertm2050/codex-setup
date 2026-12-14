@@ -119,7 +119,17 @@ export SETUP_REAL_CURL="$(type -P curl)"
 cat > "$work/curl" <<'CURL'
 #!/bin/sh
 if [ "${SETUP_HTTP1:-}" = 1 ]; then set -- "$@" --http1.1; fi
-exec "$SETUP_REAL_CURL" -q "$@" --connect-timeout 6 --speed-limit 16384 --speed-time 20 --max-time 300 --retry 0
+limit=300
+for arg in "$@"; do
+    case "$arg" in
+        https://github.com/norbertm2050/codexresume-bin/releases/download/*)
+            limit=60
+            printf '  下载 %s（单次最多 %ss）\n' "${arg##*/}" "$limit" >&2
+            set -- "$@" --no-silent --progress-bar
+            break ;;
+    esac
+done
+exec "$SETUP_REAL_CURL" -q "$@" --connect-timeout 6 --speed-limit 16384 --speed-time 20 --max-time "$limit" --retry 0
 CURL
 chmod +x "$work/curl"
 export PATH="$work:$PATH"
@@ -231,7 +241,7 @@ setup_resume() {
           $(cat "$state/release" 2>/dev/null) != "$(fingerprint 2>/dev/null)" ]] ||
           ! "$resume" --version >/dev/null 2>&1; then
         fetch https://raw.githubusercontent.com/norbertm2050/codexresume-bin/main/install.sh -o "$work/resume" || return 1
-        try_routes "$github_routes" codexresume env CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag" || return 1
+        try_routes "$github_routes" "codexresume-bin $tag 预编译包" env CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag" || return 1
         fingerprint > "$state/release" || return 1
     fi
     "$resume" --version || return 1
