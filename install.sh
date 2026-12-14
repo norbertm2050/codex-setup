@@ -112,13 +112,15 @@ chmod +x "$work/curl"
 export PATH="$work:$PATH"
 export GIT_HTTP_LOW_SPEED_LIMIT=16384 GIT_HTTP_LOW_SPEED_TIME=20
 fetch() { try_routes "$github_routes" GitHub curl -fsSL "$@"; }
-latest() {
+release_tag() {
     local url tag
-    url=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") || return 1
+    url=$(curl -fsSL -I -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") || return 1
     tag=${url##*/}
-    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9]+)*$ ]] || die "无法识别 $1 发布标签 $tag"
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9]+)*$ ]] || return 1
     echo "$tag"
 }
+
+latest() { try_routes "$github_routes" "$1" release_tag "$1"; }
 
 log "检查 nvm 和 Node.js LTS"
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"

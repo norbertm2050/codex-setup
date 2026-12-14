@@ -14,3 +14,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash test-network.sh
       - run: bash test.sh
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install as root with mirror preference
+        shell: bash
+        run: |
+          export DEBIAN_FRONTEND=noninteractive CODEX_NETWORK=cn
+          bash install.sh
+          bash -ic 'command codex --version && codex-auth --version && codexresume --version'

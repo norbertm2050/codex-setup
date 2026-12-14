@@ -5,7 +5,7 @@
 在 Bash 或 Zsh 下用日常账号执行。首次安装和以后更新都用这一行。建议先阅读 [install.sh](install.sh)，命令会下载并执行 main 分支当前的脚本。
 
 ```sh
-( command -v curl >/dev/null || (sudo apt-get update && sudo apt-get install -y curl ca-certificates) ) && ( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | bash )
+( command -v curl >/dev/null || (admin=sudo; [ "$(id -u)" != 0 ] || admin=; $admin apt-get update && $admin apt-get install -y curl ca-certificates) ) && ( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | bash )
 ```
 
 **默认开启 YOLO**。交互终端里的 `codex` 会跳过审批和沙箱，能直接执行当前用户有权执行的命令，包括修改、删除文件。仅在可信且隔离的环境下使用。停止本地 app-server daemon 可能中断正在使用它的客户端。
@@ -13,6 +13,27 @@
 - 临时使用常规模式可运行 `command codex`。别名只影响交互式 shell，其他程序直接启动的 Codex 不继承别名。
 - 想关闭 YOLO 或从一开始就不开启，把命令末尾的 `| bash` 换成 `| CODEX_YOLO=0 bash`。会取消含有上述绕过参数的 codex 别名。下次不带变量重跑会恢复默认。
 - 安装成功后新开终端以加载环境和补全。首次登录可运行 `codex-auth login`。脚本不登录、不切换账号，也不发起模型请求。
+
+## 自动选源与 Docker
+
+脚本启动后默认用 curl 绕过环境代理，向 Cloudflare 的 `/cdn-cgi/trace` 发起一次 HTTPS 请求（最多 5 秒），只显示出口地区代码。服务端会看到出口 IP。透明代理、TUN、容器网关仍可能影响结果。手动指定模式可跳过地区查询。
+
+| CODEX_NETWORK | Node.js 和两个 npm 包分别尝试的顺序 |
+| --- | --- |
+| `auto`（默认） | CN 用 cn 顺序，其他地区或查询失败用 global 顺序 |
+| `cn` | npmmirror 直连 → 官方直连 → 官方经代理 |
+| `global` | 官方直连 → npmmirror 直连 → 官方经代理 |
+| `proxy` | 仅用已导出的代理访问官方源 |
+
+GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式直接走代理。没有代理环境变量时跳过代理线路。支持已导出的 https_proxy、all_proxy 或 http_proxy 及大写形式。代理尝试会忽略 NO_PROXY。不会修改用户的 npm、Git 或系统代理配置。npmmirror 是第三方源，可能存在同步延迟。
+
+日志中 mirror、direct、proxy 分别代表镜像直连、官方直连和官方经代理。npm 查询超时 15 秒，安装时单次请求超时设置为 120 秒，安装期间每 10 秒提示一次已用时间。单个步骤可能包含多次请求。npm 和 nvm 复用各自的本地缓存。
+
+脚本自身的下载沿用当前 curl 环境，apt 沿用系统配置。已装 curl 的大陆容器如果地区判断有误，可用下面的命令指定镜像优先。容器以 root 运行时配置写到 /root，挂载的宿主机目录也可能被 YOLO 命令修改。
+
+```sh
+( set -o pipefail; curl -fsSL --retry 3 https://raw.githubusercontent.com/norbertm2050/codex-setup/main/install.sh | CODEX_NETWORK=cn bash )
+```
 
 ## 每次执行会做什么
 
