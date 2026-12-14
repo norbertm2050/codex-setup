@@ -32,7 +32,86 @@ case "$(uname -s)" in
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-fetch() { curl -fsSL --retry 3 --connect-timeout 20 "$@"; }
+# Network settings are scoped to each attempt. Never persist proxy URLs.
+direct() {
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+    unset npm_config_proxy npm_config_https_proxy NPM_CONFIG_PROXY NPM_CONFIG_HTTPS_PROXY
+    export no_proxy='*' NO_PROXY='*' npm_config_noproxy='*'
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0=''
+}
+
+choose_routes() {
+    local region=${CODEX_NETWORK:-auto} location proxy
+    proxy=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}}}
+    if [[ $region == auto ]]; then
+        location=$(curl -q --noproxy '*' -fsS --connect-timeout 3 --max-time 5 \
+            https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null |
+            awk -F= '/^loc=[A-Z][A-Z]$/ {print $2}') || location=
+        echo "直连出口地区：${location:-未知}（仅检测一次）" >&2
+        if [[ $location == CN ]]; then region=cn; else region=global; fi
+    fi
+    github_routes=direct
+    case $region in
+        cn) package_routes="mirror direct" ;;
+        global) package_routes="direct mirror" ;;
+        proxy) [[ -n $proxy ]] || die "未设置代理环境变量"
+               package_routes=proxy; github_routes=proxy; return ;;
+        *) die "CODEX_NETWORK 支持 auto / cn / global / proxy" ;;
+    esac
+    if [[ -n $proxy ]]; then
+        package_routes="$package_routes proxy"
+        github_routes="$github_routes proxy"
+    fi
+}
+
+attempt() (
+    local route=$1
+    shift
+    if [[ $route == proxy ]]; then
+        export https_proxy="${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-${http_proxy:-$HTTP_PROXY}}}}}"
+        export npm_config_https_proxy="$https_proxy"
+        unset NO_PROXY no_proxy
+    else
+        direct
+    fi
+    if [[ $route == mirror ]]; then
+        export NVM_NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node
+        export npm_config_registry=https://registry.npmmirror.com
+    else
+        export NVM_NODEJS_ORG_MIRROR=https://nodejs.org/dist
+        export npm_config_registry=https://registry.npmjs.org
+    fi
+    "$@"
+)
+
+try_routes() {
+    local routes=$1 label=$2 route start
+    shift 2
+    for route in $routes; do
+        start=$SECONDS
+        echo "→ $label [$route]" >&2
+        if attempt "$route" "$@"; then
+            echo "✓ $label [$route] $((SECONDS-start))s" >&2
+            return 0
+        fi
+        echo "× $label [$route] 失败，耗时 $((SECONDS-start))s" >&2
+    done
+    echo "$label 所有可用线路均失败" >&2
+    return 1
+}
+
+# BEGIN downloads
+choose_routes
+# Apply timeouts to curl calls made by the upstream installers as well.
+export SETUP_REAL_CURL="$(type -P curl)"
+cat > "$work/curl" <<'CURL'
+#!/bin/sh
+exec "$SETUP_REAL_CURL" -q "$@" --connect-timeout 6 --speed-limit 16384 --speed-time 20 --max-time 300 --retry 0
+CURL
+chmod +x "$work/curl"
+export PATH="$work:$PATH"
+export GIT_HTTP_LOW_SPEED_LIMIT=16384 GIT_HTTP_LOW_SPEED_TIME=20
+fetch() { try_routes "$github_routes" GitHub curl -fsSL "$@"; }
 latest() {
     local url tag
     url=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") || return 1
@@ -53,31 +132,61 @@ if [[ v$current != "$tag" ]]; then
     fetch "https://raw.githubusercontent.com/nvm-sh/nvm/$tag/install.sh" -o "$work/nvm"
     method=script
     if [[ -d $NVM_DIR/.git ]]; then method=git; fi
-    PROFILE=/dev/null METHOD=$method bash "$work/nvm"
+    try_routes "$github_routes" nvm env PROFILE=/dev/null METHOD="$method" bash "$work/nvm"
 fi
 . "$NVM_DIR/nvm.sh" --no-use
 [[ v$(nvm --version) == "$tag" ]] || die "nvm 版本检查失败"
 echo "nvm $tag"
-lts=$(nvm version-remote --lts)
-[[ $lts == v[0-9]* ]] || die "无法获取 Node.js LTS"
-if [[ $(nvm version "$lts") != "$lts" ]]; then nvm install -b "$lts"; fi
+node_lts() {
+    local target
+    target=$(nvm version-remote --lts) || return 1
+    [[ $target =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    if [[ $(nvm version "$target") != "$target" ]]; then
+        nvm install -b "$target" || return 1
+    fi
+    echo "$target" > "$work/lts"
+}
+try_routes "$package_routes" "Node.js LTS" node_lts
+lts=$(cat "$work/lts")
 nvm use "$lts"
 if [[ $(cat "$NVM_DIR/alias/default" 2>/dev/null) != 'lts/*' ]]; then
     nvm alias default 'lts/*'
 fi
 [[ $(node -v) == "$lts" ]] || die "Node.js 版本不符"
 npm --version
-ensure_npm() {
-    local pkg=$1 bin=$2 version path
-    version=$(npm view "$pkg@latest" version --prefer-online)
-    path="$NVM_BIN/$bin"
-    if [[ ! -x $path || $("$path" --version 2>/dev/null) != *" $version" ]]; then
-        npm install -g --include=optional "$pkg@$version"
+
+npm_package() {
+    local pkg=$1 path=$NVM_BIN/$2 version installed timer result=0
+    export npm_config_fetch_retries=0 npm_config_progress=false npm_config_update_notifier=false
+    export npm_config_audit=false npm_config_fund=false
+    version=$(npm view "$pkg@latest" version --prefer-online --fetch-timeout=15000) || return 1
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    installed=$("$path" --version 2>/dev/null) || installed=
+    installed=${installed##* }
+    if [[ $installed == "$version" ]]; then
+        echo "$pkg $version 已安装"
+        return 0
     fi
+    if [[ $installed =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+        node -e 'const [a,b]=process.argv.slice(1).map(v=>v.split(".").map(Number)); process.exit(Math.sign(a[0]-b[0]||a[1]-b[1]||a[2]-b[2])>0?0:1)' "$installed" "$version"; then
+        echo "$pkg 本地 $installed 高于源版本 $version，跳过降级"
+        return 0
+    fi
+    echo "安装 $pkg@$version（单次请求超时 120s）"
+    ( while sleep 10; do echo "  $pkg 仍在安装，已用 $((SECONDS-start))s" >&2; done ) &
+    timer=$!
+    npm install -g --include=optional --fetch-timeout=120000 --loglevel=http "$pkg@$version" || result=$?
+    kill "$timer" 2>/dev/null || :
+    wait "$timer" 2>/dev/null || :
+    (( result == 0 )) || return 1
+    # npm may exit successfully even when a platform-specific binary failed.
+    [[ $("$path" --version 2>/dev/null) == *" $version" ]]
+}
+ensure_npm() {
+    try_routes "$package_routes" "$1" npm_package "$1" "$2"
     hash -r
-    [[ $(command -v "$bin") == "$path" ]] || die "$bin 路径异常，请检查 npm prefix"
-    "$path" --version
-    [[ $("$path" --version) == *" $version" ]] || die "$bin 版本不符"
+    [[ $(command -v "$2") == "$NVM_BIN/$2" ]] || die "$2 路径异常，请检查 npm prefix"
+    "$NVM_BIN/$2" --version
 }
 log "检查 npm 工具"
 ensure_npm @openai/codex codex
@@ -97,7 +206,7 @@ if [[ ! -x $resume || ! -s $HOME/.local/share/codexresume/shell-init.sh ||
       $(cat "$state/release" 2>/dev/null) != "$(fingerprint 2>/dev/null)" ]] ||
       ! "$resume" --version >/dev/null 2>&1; then
     fetch https://raw.githubusercontent.com/norbertm2050/codexresume-bin/main/install.sh -o "$work/resume"
-    CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag"
+    try_routes "$github_routes" codexresume env CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag"
     fingerprint > "$state/release"
 fi
 "$resume" --version
