@@ -55,19 +55,31 @@ choose_routes() {
         cn) package_routes="mirror direct" ;;
         global) package_routes="direct mirror" ;;
         proxy) [[ -n $proxy ]] || die "未设置代理环境变量"
-               package_routes=proxy; github_routes=proxy; return ;;
+               package_routes=proxy; github_routes=proxy ;;
         *) die "CODEX_NETWORK 支持 auto / cn / global / proxy" ;;
     esac
-    if [[ -n $proxy ]]; then
+    if [[ -n $proxy && $region != proxy ]]; then
         package_routes="$package_routes proxy"
         github_routes="$github_routes proxy"
+    fi
+    if [[ -n $proxy ]]; then
+        github_routes="$github_routes retry"
+        case ${all_proxy:-$ALL_PROXY} in
+            socks5://*|socks5h://*) github_routes="$github_routes socks" ;;
+        esac
     fi
 }
 
 attempt() (
     local route=$1
     shift
-    if [[ $route == proxy ]]; then
+    if [[ $route != direct && $route != mirror ]]; then
+        if [[ $route == retry ]]; then sleep 1; fi
+        if [[ $route == socks ]]; then
+            local socks=${all_proxy:-$ALL_PROXY}
+            export https_proxy="socks5h://${socks#*://}"
+        fi
+        export SETUP_HTTP1=1
         export https_proxy="${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-${http_proxy:-$HTTP_PROXY}}}}}"
         export npm_config_https_proxy="$https_proxy"
         unset NO_PROXY no_proxy
@@ -106,6 +118,7 @@ choose_routes
 export SETUP_REAL_CURL="$(type -P curl)"
 cat > "$work/curl" <<'CURL'
 #!/bin/sh
+if [ "${SETUP_HTTP1:-}" = 1 ]; then set -- "$@" --http1.1; fi
 exec "$SETUP_REAL_CURL" -q "$@" --connect-timeout 6 --speed-limit 16384 --speed-time 20 --max-time 300 --retry 0
 CURL
 chmod +x "$work/curl"
@@ -113,8 +126,16 @@ export PATH="$work:$PATH"
 export GIT_HTTP_LOW_SPEED_LIMIT=16384 GIT_HTTP_LOW_SPEED_TIME=20
 fetch() { try_routes "$github_routes" GitHub curl -fsSL "$@"; }
 release_tag() {
-    local url tag
-    url=$(curl -fsSL -I -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") || return 1
+    local url tag json
+    if json=$(curl -fsSL "https://api.github.com/repos/$1/releases/latest"); then
+        tag=$(printf '%s\n' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+        if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9]+)*$ ]]; then
+            echo "$tag"
+            return 0
+        fi
+    fi
+    # Only read the redirect, without fetching the release page.
+    url=$(curl -fsS -I -o /dev/null -w '%{redirect_url}' "https://github.com/$1/releases/latest") || return 1
     tag=${url##*/}
     [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9]+)*$ ]] || return 1
     echo "$tag"
@@ -195,24 +216,32 @@ ensure_npm @openai/codex codex
 ensure_npm @loongphy/codex-auth codex-auth
 
 log "检查 codexresume"
-tag=$(latest norbertm2050/codexresume-bin)
 state=$HOME/.local/share/codex-setup
 mkdir -p "$state"
-export CODEXRESUME_INSTALL_DIR="$HOME/.local/bin"
-resume=$CODEXRESUME_INSTALL_DIR/codexresume
-fingerprint() {
-    echo "$tag"
-    if command -v sha256sum >/dev/null; then sha256sum "$resume"; else shasum -a 256 "$resume"; fi
+setup_resume() {
+    local tag
+    tag=$(latest norbertm2050/codexresume-bin) || return 1
+    export CODEXRESUME_INSTALL_DIR="$HOME/.local/bin"
+    resume=$CODEXRESUME_INSTALL_DIR/codexresume
+    fingerprint() {
+        echo "$tag"
+        if command -v sha256sum >/dev/null; then sha256sum "$resume"; else shasum -a 256 "$resume"; fi
+    }
+    if [[ ! -x $resume || ! -s $HOME/.local/share/codexresume/shell-init.sh ||
+          $(cat "$state/release" 2>/dev/null) != "$(fingerprint 2>/dev/null)" ]] ||
+          ! "$resume" --version >/dev/null 2>&1; then
+        fetch https://raw.githubusercontent.com/norbertm2050/codexresume-bin/main/install.sh -o "$work/resume" || return 1
+        try_routes "$github_routes" codexresume env CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag" || return 1
+        fingerprint > "$state/release" || return 1
+    fi
+    "$resume" --version || return 1
+    echo "release $tag"
 }
-if [[ ! -x $resume || ! -s $HOME/.local/share/codexresume/shell-init.sh ||
-      $(cat "$state/release" 2>/dev/null) != "$(fingerprint 2>/dev/null)" ]] ||
-      ! "$resume" --version >/dev/null 2>&1; then
-    fetch https://raw.githubusercontent.com/norbertm2050/codexresume-bin/main/install.sh -o "$work/resume"
-    try_routes "$github_routes" codexresume env CODEXRESUME_NO_SHELL_SETUP=0 sh "$work/resume" "$tag"
-    fingerprint > "$state/release"
+resume_failed=0
+if ! setup_resume; then
+    resume_failed=1
+    echo "codexresume 安装或检查失败，继续配置 Codex。" >&2
 fi
-"$resume" --version
-echo "release $tag"
 
 log "关闭 Codex 守护进程"
 mkdir -p "${CODEX_HOME:-$HOME/.codex}"
@@ -263,5 +292,8 @@ bash -n "$state/init.sh"
 if command -v zsh >/dev/null; then zsh -fn "$state/init.sh"; fi
 if [[ ${CODEX_YOLO:-1} == 1 ]]; then
     echo "注意：交互式 codex 将跳过审批和沙箱。可用 command codex 临时绕过别名。"
+fi
+if (( resume_failed )); then
+    die "Codex 和 codex-auth 已完成配置，codexresume 未通过检查。请在网络恢复后重跑。"
 fi
 echo '检查通过。请新开终端，或执行 . "$HOME/.local/share/codex-setup/init.sh"'

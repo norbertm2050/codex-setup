@@ -49,3 +49,9 @@ GitHub 上的 nvm 和 codexresume 文件先直连，再走代理。proxy 模式�
 - 支持 x86_64 和 ARM64，推荐近期 Ubuntu、Debian 或 macOS。其他 glibc Linux 需预装 Bash、curl、CA 证书、tar、gzip、xz 和 sha256sum。需要能访问 GitHub、Node.js 和 npm。仅在缺少系统依赖时需要管理员权限。
 - 如果原来有自定义 alias、Node 管理器或 PATH，新开终端后用 `type -a codex codex-auth codexresume` 检查实际命令。已有启动文件中的旧配置不会被删除。
 - 在仓库目录运行 `bash test.sh` 可用临时 HOME 测试首次安装、重复执行和关闭 YOLO。测试会联网，Linux 上仍可能安装系统依赖。GitHub Actions 在 Ubuntu 和 macOS 上运行同样的测试。
+
+### GitHub 连接异常
+
+版本查询先访问 GitHub API，失败时只读取 Releases 跳转地址。GitHub 文件和版本查询在代理失败后会重试一次，若 all_proxy 是 SOCKS5，还会用 socks5h 让代理解析域名。日志中对应 retry 和 socks。不会关闭 TLS 校验。
+
+如果 codexresume 仍无法下载，脚本会继续配置守护进程和终端别名，最后以非零状态退出并标明未完成项。网络恢复后重跑同一条命令即可。

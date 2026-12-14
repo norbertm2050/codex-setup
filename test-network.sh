@@ -31,8 +31,25 @@ choose_routes
 [[ $(try_routes "$package_routes" package probe) == $'direct\nmirror\nproxy' ]]
 [[ $https_proxy == http://test.invalid:8080 ]]
 CODEX_NETWORK=proxy choose_routes
-[[ $package_routes == proxy && $github_routes == proxy ]]
+[[ $package_routes == proxy && $github_routes == "proxy retry socks" ]]
 direct
 region_code=unknown
 choose_routes
 [[ $package_routes == 'direct mirror' && $github_routes == direct ]]
+
+eval "$(sed -n '/^release_tag()/,/^latest()/p' install.sh)"
+curl() {
+    case "$*" in
+        *api.github.com*) [[ $test_api == up ]] || return 35
+            echo '{"name":"example","tag_name":"v0.1.1-3"}' ;;
+        *) echo "https://github.com/example/project/releases/tag/v1.0.0" ;;
+    esac
+}
+test_api=up
+[[ $(release_tag example/project) == v0.1.1-3 ]]
+test_api=down
+[[ $(release_tag example/project) == v1.0.0 ]]
+export https_proxy=http://test.invalid:8080 all_proxy=socks5://test.invalid:1080
+CODEX_NETWORK=cn choose_routes
+socks_only() { [[ $https_proxy == socks5h://test.invalid:1080 ]]; }
+try_routes "$github_routes" github socks_only
